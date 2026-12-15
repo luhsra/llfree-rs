@@ -205,6 +205,7 @@ impl<'a> Trees<'a> {
         access: impl Fn(TreeId) -> Result<R>,
     ) -> Result<R> {
         let mut best = SortedBuffer::<N, OrdBy<(Policy, bool), TreeId>>::new();
+        let mut dropped = false;
 
         for i in offset..len {
             // Alternating between before and after start
@@ -229,7 +230,7 @@ impl<'a> Trees<'a> {
                 // Skip invalid matches
                 Policy::Invalid => {}
                 // Cache the best matches
-                p => best.add(OrdBy((p, tree.free() == TREE_FRAMES), i)),
+                p => dropped |= best.add(OrdBy((p, tree.free() == TREE_FRAMES), i)),
             }
         }
 
@@ -238,6 +239,32 @@ impl<'a> Trees<'a> {
             match access(*i) {
                 Err(Error::Memory) => {}
                 r => return r,
+            }
+        }
+
+        // The best N can all fail (free frames, but not in one piece of
+        // the asked order), while a tree left out of the buffer would serve. Try every other candidate
+        // before answering out of memory.
+        if dropped {
+            for i in offset..len {
+                let off = if i.is_multiple_of(2) {
+                    (i / 2).cast_signed()
+                } else {
+                    -i.div_ceil(2).cast_signed()
+                };
+                let s = (start.0 + self.entries.len()).cast_signed();
+                let i = TreeId((s + off).cast_unsigned() % self.entries.len());
+                let tree = self.entries[i.0].load();
+                if tree.reserved() || best.iter().any(|OrdBy(_, b)| *b == i) {
+                    continue;
+                }
+                match rate(tree.class(), tree.free()) {
+                    Policy::Match(u8::MAX) | Policy::Invalid => {} // tried above / unusable
+                    _ => match access(i) {
+                        Err(Error::Memory) => {}
+                        r => return r,
+                    },
+                }
             }
         }
 
