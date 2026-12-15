@@ -100,19 +100,27 @@ impl<const N: usize, T: Ord> SortedBuffer<N, T> {
             buffer: [const { None }; N],
         }
     }
-    /// Adds a value to the buffer, keeping it sorted.
-    pub fn add(&mut self, value: T) {
-        let pos = self.buffer.iter().position(|e| match e {
-            None => true,
-            Some(v) => &value <= v,
-        });
+    /// Adds a value to the buffer, keeping it sorted (ascending) and
+    /// keeping the `N` largest values. Answers whether a value was
+    /// dropped: the new one, or the smallest one it pushed out.
+    pub fn add(&mut self, value: T) -> bool {
         let len = self.buffer.iter().position(|e| e.is_none()).unwrap_or(N);
-        if let Some(pos) = pos {
-            if pos < len {
-                // Move remaining elements to make space.
-                self.buffer[pos..len].rotate_right(1);
-            }
-            self.buffer[pos] = Some(value);
+        // Number of kept values smaller than `value`.
+        let below = self.buffer[..len]
+            .iter()
+            .take_while(|e| e.as_ref().is_some_and(|v| v < &value))
+            .count();
+        if len < N {
+            self.buffer[below..=len].rotate_right(1);
+            self.buffer[below] = Some(value);
+            false
+        } else if below == 0 {
+            true // smaller than all N kept values
+        } else {
+            // Push out the smallest, then put `value` in place.
+            self.buffer[..below].rotate_left(1);
+            self.buffer[below - 1] = Some(value);
+            true
         }
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
@@ -329,5 +337,28 @@ mod test {
                 "buffer not zeroed for size {size}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod sorted_buffer_test {
+    use super::SortedBuffer;
+
+    fn kept<const N: usize>(values: &[u32]) -> (std::vec::Vec<u32>, bool) {
+        let mut b = SortedBuffer::<N, u32>::new();
+        let mut dropped = false;
+        for &v in values {
+            dropped |= b.add(v);
+        }
+        (b.iter().copied().collect(), dropped)
+    }
+
+    #[test]
+    fn keeps_the_largest_values_sorted() {
+        assert_eq!(kept::<3>(&[5, 1, 9, 7, 2, 8]), (std::vec![7, 8, 9], true));
+        assert_eq!(kept::<3>(&[9, 8, 7, 6]), (std::vec![7, 8, 9], true));
+        assert_eq!(kept::<3>(&[1, 2, 3, 4]), (std::vec![2, 3, 4], true));
+        assert_eq!(kept::<4>(&[3, 1, 2]), (std::vec![1, 2, 3], false));
+        assert_eq!(kept::<2>(&[4, 4, 4]), (std::vec![4, 4], true));
     }
 }
